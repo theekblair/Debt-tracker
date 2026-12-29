@@ -1,0 +1,3 @@
+import './style.css';
+const app=document.querySelector('#app');
+app.innerHTML=`<main><div class="brand"><span class="mark">D</span><span>Debt Tracker</span></div><section class="panel"><p class="eyebrow">STAFF ACCESS</p><h1>Business dashboard</h1><p>Phase 1 application foundation. Staff sign-in and database connection are not yet enabled.</p><div class="status">Setup in progress</div></section><footer>Debt Tracker · UGX</footer></main>`;
