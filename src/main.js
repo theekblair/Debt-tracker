@@ -108,6 +108,10 @@ async function persist(form) {
     } catch (error) {
       throw new Error('Customer was created, but the credit entry failed: ' + error.message);
     }
+  } else if (modal === 'edit' && customer) {
+    await request('/rest/v1/customers?id=eq.' + encodeURIComponent(customer.id), 'PATCH', {
+      name: form.name.trim(), phone: form.phone || null
+    });
   } else if (modal === 'credit' && customer) {
     await request('/rest/v1/debts', 'POST', {
       customer_id: customer.id, amount, description: form.note || null,
@@ -176,6 +180,10 @@ function dialog() {
   } else if (modal === 'settings') {
     title = 'Shop settings';
     body = field('Shop name', 'shop', 'text', db.shop);
+  } else if (modal === 'edit' && customer) {
+    title = 'Edit debtor details';
+    body = field('Customer / business name', 'name', 'text', customer.name) +
+      field('Phone number', 'phone', 'tel', customer.phone, false);
   } else if (modal === 'view' && customer) {
     title = 'Customer statement';
     body = '<h3>' + esc(customer.name) + '</h3><p>' + esc(customer.phone) + ' · Due ' + esc(customer.due || 'Not set') + '</p>' +
@@ -220,7 +228,8 @@ function render() {
     stat('Overdue balance', money(overdue.reduce((sum, c) => sum + bal(c), 0)), overdue.length + ' overdue customers') +
     stat('Collected this week', money(collected), 'Last 7 days') + '</div>' +
     '<section class="panel"><div class="sectionhead"><h2>Debtor accounts</h2>' +
-    button('+ Add debtor', 'new', 'primary') + '</div>' +
+    '<div class="actions">' + button('Export CSV', 'export', 'subtle') +
+    button('Print report', 'print', 'subtle') + button('+ Add debtor', 'new', 'primary') + '</div></div>' +
     '<input id="search" placeholder="Search name or phone" value="' + esc(q) + '">' +
     '<div class="filters">' + ['All', 'Overdue', 'Due Soon', 'Cleared', 'Active'].map(f =>
       button(f, 'filter:' + f, filter === f ? 'primary' : 'subtle')).join('') + '</div>' +
@@ -230,7 +239,9 @@ function render() {
       money(bal(c)) + '</h2><div class="actions">' +
       button('View statement', 'view:' + c.id, 'subtle') +
       (bal(c) > 0 ? button('Payment', 'pay:' + c.id, 'primary') : '') +
-      button('Add credit', 'credit:' + c.id, 'subtle') + '</div></article>'
+      button('Add credit', 'credit:' + c.id, 'subtle') +
+      button('Edit', 'edit:' + c.id, 'subtle') +
+      button('Delete', 'delete:' + c.id, 'subtle') + '</div></article>'
     ).join('') : '<p class="empty">No debtor accounts found.</p>') +
     '</section></main>' + (notice ? '<div class="toast">' + esc(notice) + '</div>' : '') + dialog();
 }
@@ -252,6 +263,39 @@ root.addEventListener('click', async (event) => {
     const input = root.querySelector('[name="amount"]');
     if (input) input.value = bal(current());
     return;
+  } else if (action === 'export') {
+    const rows = [['Customer','Phone','Credit','Paid','Balance','Due date','Status']];
+    for (const customer of db.customers) rows.push([
+      customer.name, customer.phone, customer.credit, customer.paid, bal(customer),
+      customer.due, status(customer)
+    ]);
+    const csv = rows.map(row => row.map(value => '"' + String(value ?? '').replace(/"/g, '""') + '"').join(',')).join('\\r\\n');
+    const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
+    const link = document.createElement('a');
+    link.href = url; link.download = 'debt-tracker-report.csv'; link.click();
+    URL.revokeObjectURL(url);
+    notice = 'CSV report exported';
+  } else if (action === 'print') {
+    window.print();
+    return;
+  } else if (action === 'delete') {
+    const customer = db.customers.find(c => c.id === id);
+    if (!customer || !confirm('Delete ' + customer.name + ' and all their credit and payment history? This cannot be undone.')) return;
+    try {
+      const debtIds = customer.debts.map(debt => debt.id);
+      if (debtIds.length) {
+        const inList = '(' + debtIds.join(',') + ')';
+        await request('/rest/v1/repayments?debt_id=in.' + encodeURIComponent(inList), 'DELETE');
+        await request('/rest/v1/debts?id=in.' + encodeURIComponent(inList), 'DELETE');
+      }
+      await request('/rest/v1/customers?id=eq.' + encodeURIComponent(customer.id), 'DELETE');
+      await load();
+      selected = '';
+      notice = 'Debtor and history deleted';
+    } catch (error) {
+      notice = 'Delete failed: ' + error.message;
+      alert(notice);
+    }
   } else if (action === 'remind') {
     const customer = current();
     try {
@@ -295,7 +339,7 @@ root.addEventListener('submit', async (event) => {
     alert('Enter an amount within the outstanding balance.');
     return;
   }
-  if (modal === 'new' && !form.name?.trim()) {
+  if ((modal === 'new' || modal === 'edit') && !form.name?.trim()) {
     alert('Enter the customer name.');
     return;
   }
