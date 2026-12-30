@@ -26,6 +26,8 @@ const esc = (v = '') => String(v ?? '').replace(/[&<>"']/g, ch => ({
 const money = (v) => 'UGX ' + Math.round(Number(v || 0)).toLocaleString('en-UG');
 const bal = (c) => Math.max(0, Number(c?.credit || 0) - Number(c?.paid || 0));
 const current = () => db.customers.find(c => c.id === selected);
+const debtBalance = (customer, debt) => Math.max(0, Number(debt.amount || 0) - customer.payments.filter(p => p.debt_id === debt.id).reduce((sum, p) => sum + Number(p.amount || 0), 0));
+const dueItems = (customer) => customer.debts.filter(d => d.due_date && debtBalance(customer, d) > 0).map(d => ({ date: d.due_date, amount: debtBalance(customer, d), customer }));
 const status = (c) => {
   const balance = bal(c);
   if (balance <= 0) return 'Cleared';
@@ -86,7 +88,7 @@ async function load() {
       id: customer.id, name: customer.name, phone: customer.phone || '',
       credit: customerDebts.reduce((sum, d) => sum + Number(d.amount), 0),
       paid: payments.reduce((sum, p) => sum + Number(p.amount), 0),
-      due: customerDebts.map(d => d.due_date).filter(Boolean).sort()[0] || '',
+      due: customerDebts.filter(d => Number(d.amount) > payments.filter(p => p.debt_id === d.id).reduce((sum, p) => sum + Number(p.amount), 0)).map(d => d.due_date).filter(Boolean).sort()[0] || '',
       history, debts: customerDebts, payments
     });
     db.payments.push(...payments.map(p => ({
@@ -216,6 +218,13 @@ function render() {
   const overdue = active.filter(c => status(c) === 'Overdue');
   const weekStart = days(-7);
   const collected = db.payments.filter(p => p.date >= weekStart).reduce((sum, p) => sum + p.amount, 0);
+  const dueReminders = db.customers.flatMap(dueItems).sort((a, b) => a.date.localeCompare(b.date));
+  const overdueItems = dueReminders.filter(item => item.date < today());
+  const todayItems = dueReminders.filter(item => item.date === today());
+  const upcomingItems = dueReminders.filter(item => item.date > today() && item.date <= days(7));
+  const reminderRows = (items) => items.length ? items.map(item =>
+    '<article class="reminder-row"><div><strong>' + esc(item.customer.name) + '</strong><small>Due ' + esc(item.date) + '</small></div><b>' + money(item.amount) + '</b>' + button('View', 'view:' + item.customer.id, 'subtle') + '</article>'
+  ).join('') : '<p class="reminder-empty">Nothing here.</p>';
   const visible = db.customers.filter(c =>
     (filter === 'All' || status(c) === filter) &&
     (c.name + ' ' + c.phone).toLowerCase().includes(q.toLowerCase())
@@ -227,6 +236,10 @@ function render() {
     stat('Total owed', money(active.reduce((sum, c) => sum + bal(c), 0)), active.length + ' active accounts') +
     stat('Overdue balance', money(overdue.reduce((sum, c) => sum + bal(c), 0)), overdue.length + ' overdue customers') +
     stat('Collected this week', money(collected), 'Last 7 days') + '</div>' +
+    '<section class="panel reminders"><div class="sectionhead"><h2>Owner reminders</h2><small>Based on unpaid credit due dates</small></div>' +
+    '<div class="reminder-groups"><section><h3>Overdue (' + overdueItems.length + ')</h3>' + reminderRows(overdueItems) + '</section>' +
+    '<section><h3>Due today (' + todayItems.length + ')</h3>' + reminderRows(todayItems) + '</section>' +
+    '<section><h3>Due in the next 7 days (' + upcomingItems.length + ')</h3>' + reminderRows(upcomingItems) + '</section></div></section>' +
     '<section class="panel"><div class="sectionhead"><h2>Debtor accounts</h2>' +
     '<div class="actions">' + button('Export CSV', 'export', 'subtle') +
     button('Print report', 'print', 'subtle') + button('+ Add debtor', 'new', 'primary') + '</div></div>' +
