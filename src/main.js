@@ -2,14 +2,20 @@ import './style.css';
 import { accountSummary } from './accounting.js';
 const app=document.querySelector('#app');
 const key='ssemakula-credit-ui-v1';
-let data={accounts:[],transactions:[]};try{data=JSON.parse(localStorage.getItem(key))||data}catch{}
+let data={accounts:[],transactions:[]};
+const dbOpen=()=>new Promise((resolve,reject)=>{const q=indexedDB.open('debt-tracker-records',1);q.onupgradeneeded=()=>q.result.createObjectStore('records');q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
+const dbRead=async()=>{const db=await dbOpen();return new Promise((resolve,reject)=>{const t=db.transaction('records','readonly'),q=t.objectStore('records').get(key);q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);t.oncomplete=()=>db.close();});};
+const dbWrite=async value=>{const db=await dbOpen();return new Promise((resolve,reject)=>{const t=db.transaction('records','readwrite');t.objectStore('records').put(value,key);t.oncomplete=()=>{db.close();resolve(true)};t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error);});};
+const valid=v=>v&&Array.isArray(v.accounts)&&Array.isArray(v.transactions);
+let ready=false;
+async function init(){let local=null,backup=null;try{local=JSON.parse(localStorage.getItem(key))}catch{}try{backup=await dbRead()}catch{};if(valid(local)&&valid(backup))data=(local.savedAt||0)>=(backup.savedAt||0)?local:backup;else if(valid(local))data=local;else if(valid(backup))data=backup;ready=true;render();}
 let page='login',pin='',active=null,filter='All',search='',modal='',method='Cash';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>'UGX '+Number(n).toLocaleString('en-US');
 const today=()=>new Date().toLocaleDateString('en-CA');
 const dateISO=(days=0)=>{let d=new Date();d.setDate(d.getDate()+days);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 const fmt=s=>s?new Date(s.length===10?s+'T12:00:00':s).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}):'—';
-const save=()=>{try{localStorage.setItem(key,JSON.stringify(data));return true}catch{alert('Could not save changes on this device. Please check available storage.');return false}};
+const save=async()=>{data.savedAt=Date.now();let localOK=false,dbOK=false;try{localStorage.setItem(key,JSON.stringify(data));localOK=true}catch{}try{await dbWrite(data);dbOK=true}catch{}if(!localOK&&!dbOK){alert('Unable to save on this device. Enable site storage and try again.');return false}return true};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const tx=a=>data.transactions.filter(t=>t.account===a.id);
 const summary=a=>accountSummary(a,data.transactions,dateISO(),dateISO(3));
@@ -45,9 +51,9 @@ let action=b.dataset.action;if(action==='full'){document.querySelector('#entry [
 if(action==='remind'){let a=data.accounts.find(x=>x.id===active),s=summary(a);let msg='Hello '+a.name+', this is a reminder from Ssemakula Hardware. Your outstanding balance is '+money(s.balance)+', due '+fmt(a.due)+'. Thank you.';try{await navigator.clipboard.writeText(msg);alert('Reminder copied')}catch{prompt('Copy reminder:',msg)}return}
 if(action==='lock'){page='login';pin='';modal=''}else if(action==='back'){page='Dashboard';active=null}else if(action==='close')modal='';else if(['add','pay','credit'].includes(action))modal=action;render()});
 app.addEventListener('input',e=>{if(e.target.id==='search'){search=e.target.value;let list=data.accounts.map(a=>({...a,...summary(a)})).filter(a=>(filter==='All'||a.status===filter)&&(a.name+' '+a.phone).toLowerCase().includes(search.toLowerCase()));document.querySelector('#accountList').innerHTML=accountList(list)}});
-app.addEventListener('submit',e=>{if(e.target.id!=='entry')return;e.preventDefault();let previous=JSON.stringify(data),previousActive=active,previousPage=page;let f=new FormData(e.target),amount=Number(f.get('amount')),a=data.accounts.find(x=>x.id===active),at=new Date().toISOString();if(!Number.isSafeInteger(amount)||amount<=0){alert('Enter a positive whole amount in UGX.');return;}
+app.addEventListener('submit',async e=>{if(e.target.id!=='entry')return;e.preventDefault();let previous=JSON.stringify(data),previousActive=active,previousPage=page;let f=new FormData(e.target),amount=Number(f.get('amount')),a=data.accounts.find(x=>x.id===active),at=new Date().toISOString();if(!Number.isSafeInteger(amount)||amount<=0){alert('Enter a positive whole amount in UGX.');return;}
 if(modal==='add'){a={id:uid(),name:f.get('name').trim(),phone:f.get('phone').trim(),due:f.get('due')};if(!a.name||!a.phone||!f.get('note').trim()){alert('Complete all required fields.');return;}data.accounts.unshift(a);data.transactions.push({id:uid(),account:a.id,type:'credit',amount,note:f.get('note'),at});active=a.id;page='Account'}
 else if(modal==='pay'&&a){if(amount>summary(a).balance)return;data.transactions.push({id:uid(),account:a.id,type:'payment',amount,method:f.get('method'),note:[f.get('method'),f.get('note')].filter(Boolean).join(' · '),at})}
 else if(modal==='credit'&&a){if(!f.get('note').trim())return;data.transactions.push({id:uid(),account:a.id,type:'credit',amount,note:f.get('note'),at});if(f.get('due'))a.due=f.get('due')}
-if(!save()){data=JSON.parse(previous);active=previousActive;page=previousPage;return}modal='';render()});
-render();
+if(!await save()){data=JSON.parse(previous);active=previousActive;page=previousPage;return}modal='';render()});
+init();
