@@ -1,61 +1,337 @@
 import './style.css';
-const root=document.querySelector('#app');
-const key='dukacredit-v1';
-const url='https://xzxkxcwxynpftbovcvsf.supabase.co';
-const apiKey='sb_publishable_HKyHVXEXJfdJ10OPUMN93w_k6CqjNRJ';
-let ready=false,busy=false;
-async function request(path,method='GET',body){
- const res=await fetch(url+path,{method,headers:{apikey:apiKey,Authorization:'Bearer '+apiKey,'Content-Type':'application/json',Prefer:'return=representation'},...(body?{body:JSON.stringify(body)}:{})});
- const data=await res.json().catch(()=>null);if(!res.ok)throw Error(data?.message||data?.details||'Request failed');return data;
+
+const root = document.querySelector('#app');
+const supabaseUrl = 'https://xzxkxcwxynpftbovcvsf.supabase.co';
+const supabaseKey = 'sb_publishable_HKyHVXEXJfdJ10OPUMN93w_k6CqjNRJ';
+
+let db = { shop: 'Debt Tracker', customers: [], payments: [] };
+let ready = false;
+let busy = false;
+let modal = '';
+let selected = '';
+let filter = 'All';
+let q = '';
+let notice = '';
+
+const today = () => new Date().toISOString().slice(0, 10);
+const days = (n) => {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+const uid = () => crypto.randomUUID();
+const esc = (v = '') => String(v ?? '').replace(/[&<>"']/g, ch => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[ch]));
+const money = (v) => 'UGX ' + Math.round(Number(v || 0)).toLocaleString('en-UG');
+const bal = (c) => Math.max(0, Number(c?.credit || 0) - Number(c?.paid || 0));
+const current = () => db.customers.find(c => c.id === selected);
+const status = (c) => {
+  const balance = bal(c);
+  if (balance <= 0) return 'Cleared';
+  if (c.due && c.due < today()) return 'Overdue';
+  const daysLeft = Math.ceil((new Date(c.due + 'T00:00:00') - new Date(today() + 'T00:00:00')) / 86400000);
+  if (c.due && daysLeft <= 7) return 'Due Soon';
+  return 'Active';
+};
+
+async function request(path, method = 'GET', body) {
+  const response = await fetch(supabaseUrl + path, {
+    method,
+    headers: {
+      apikey: supabaseKey,
+      Authorization: 'Bearer ' + supabaseKey,
+      'Content-Type': 'application/json',
+      Prefer: 'return=representation'
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {})
+  });
+  const raw = await response.text();
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : null; } catch { data = raw; }
+  if (!response.ok) {
+    const message = data?.message || data?.details || data?.hint || (typeof data === 'string' ? data : '');
+    throw new Error(message || 'Cloud request failed (' + response.status + ')');
+  }
+  return data;
 }
-async function load(){
- const paths=['/customers?select=*&order=created_at.desc','/debts?select=*&order=created_at.asc','/repayments?select=*&order=created_at.asc','/settings?select=*&id=eq.1'];
- const [cs,ds,ps,prefs]=await Promise.all(paths.map(p=>request('/rest/v1'+p)));
- db={shop:prefs[0]?.business_name||'Debt Tracker',customers:[],payments:[]};
- for(const c of cs){const debts=ds.filter(d=>d.customer_id===c.id),ids=debts.map(d=>d.id),payments=ps.filter(p=>ids.includes(p.debt_id));
- const history=[...debts.map(d=>({date:d.created_at.slice(0,10),type:'Credit',amount:Number(d.amount),note:d.description||''})),...payments.map(p=>({date:p.created_at.slice(0,10),type:'Payment',amount:Number(p.amount),note:(p.method||'')+' '+(p.note||'')}))].sort((x,y)=>x.date.localeCompare(y.date));
- db.customers.push({id:c.id,name:c.name,phone:c.phone||'',credit:debts.reduce((v,d)=>v+Number(d.amount),0),paid:payments.reduce((v,p)=>v+Number(p.amount),0),due:debts.map(d=>d.due_date).filter(Boolean).sort()[0]||date(),history,debts,payments});
- db.payments.push(...payments.map(p=>({date:p.created_at.slice(0,10),amount:Number(p.amount),customer:c.id})));
- }
+
+async function load() {
+  const [customers, debts, repayments, settings] = await Promise.all([
+    request('/rest/v1/customers?select=*&order=created_at.desc'),
+    request('/rest/v1/debts?select=*&order=created_at.asc'),
+    request('/rest/v1/repayments?select=*&order=created_at.asc'),
+    request('/rest/v1/settings?select=*&id=eq.1')
+  ]);
+  db = {
+    shop: settings?.[0]?.business_name || 'Debt Tracker',
+    customers: [],
+    payments: []
+  };
+  for (const customer of customers || []) {
+    const customerDebts = (debts || []).filter(d => d.customer_id === customer.id);
+    const debtIds = customerDebts.map(d => d.id);
+    const payments = (repayments || []).filter(p => debtIds.includes(p.debt_id));
+    const history = [
+      ...customerDebts.map(d => ({
+        date: (d.created_at || '').slice(0, 10), type: 'Credit',
+        amount: Number(d.amount), note: d.description || ''
+      })),
+      ...payments.map(p => ({
+        date: (p.created_at || '').slice(0, 10), type: 'Payment',
+        amount: Number(p.amount), note: [p.method, p.note].filter(Boolean).join(' · ')
+      }))
+    ].sort((a, b) => a.date.localeCompare(b.date));
+    db.customers.push({
+      id: customer.id, name: customer.name, phone: customer.phone || '',
+      credit: customerDebts.reduce((sum, d) => sum + Number(d.amount), 0),
+      paid: payments.reduce((sum, p) => sum + Number(p.amount), 0),
+      due: customerDebts.map(d => d.due_date).filter(Boolean).sort()[0] || '',
+      history, debts: customerDebts, payments
+    });
+    db.payments.push(...payments.map(p => ({
+      date: (p.created_at || '').slice(0, 10), amount: Number(p.amount), customer: customer.id
+    })));
+  }
 }
-async function init(){try{await load()}catch(e){notice='Could not load cloud records: '+e.message}ready=true;render()}
-async function persist(f){
- const c=current(),n=Number(f.amount);
- if(modal==='new'){const id=uid();await request('/rest/v1/customers','POST',{id,name:f.name,phone:f.phone});await request('/rest/v1/debts','POST',{customer_id:id,amount:n,description:f.note,due_date:f.due})}
- else if(modal==='credit')await request('/rest/v1/debts','POST',{customer_id:c.id,amount:n,description:f.note,due_date:f.due||c.due});
- else if(modal==='pay'){let left=n;for(const d of c.debts){const paid=c.payments.filter(p=>p.debt_id===d.id).reduce((v,p)=>v+Number(p.amount),0),part=Math.min(left,Number(d.amount)-paid);if(part>0){await request('/rest/v1/repayments','POST',{debt_id:d.id,amount:part,method:f.method,note:f.note});left-=part}if(left<=0)break}}
- else if(modal==='settings')await request('/rest/v1/settings?id=eq.1','PATCH',{business_name:f.shop});
- await load();
+
+async function persist(form) {
+  const customer = current();
+  const amount = Number(form.amount || 0);
+  if (modal === 'new') {
+    const id = uid();
+    await request('/rest/v1/customers', 'POST', { id, name: form.name.trim(), phone: form.phone || null });
+    try {
+      await request('/rest/v1/debts', 'POST', {
+        customer_id: id, amount, description: form.note || null, due_date: form.due || null
+      });
+    } catch (error) {
+      throw new Error('Customer was created, but the credit entry failed: ' + error.message);
+    }
+  } else if (modal === 'credit' && customer) {
+    await request('/rest/v1/debts', 'POST', {
+      customer_id: customer.id, amount, description: form.note || null,
+      due_date: form.due || customer.due || null
+    });
+  } else if (modal === 'pay' && customer) {
+    let remaining = amount;
+    for (const debt of customer.debts) {
+      const alreadyPaid = customer.payments
+        .filter(p => p.debt_id === debt.id)
+        .reduce((sum, p) => sum + Number(p.amount), 0);
+      const part = Math.min(remaining, Math.max(0, Number(debt.amount) - alreadyPaid));
+      if (part > 0) {
+        await request('/rest/v1/repayments', 'POST', {
+          debt_id: debt.id, amount: part, method: form.method || 'Cash', note: form.note || null
+        });
+        remaining -= part;
+      }
+      if (remaining <= 0) break;
+    }
+  } else if (modal === 'settings') {
+    const updated = await request('/rest/v1/settings?id=eq.1', 'PATCH', { business_name: form.shop.trim() });
+    if (!updated?.length) {
+      await request('/rest/v1/settings', 'POST', { id: 1, business_name: form.shop.trim(), currency: 'UGX' });
+    }
+  }
+  await load();
 }
-const button=(t,a,cls='')=>'<button type="button" class="'+cls+'" data-a="'+a+'">'+t+'</button>';
-const stat=(t,v,s)=>'<article class="stat"><small>'+t+'</small><strong>'+v+'</strong><span>'+s+'</span></article>';
-const field=(label,name,type='text',value='',required=true)=>'<label>'+label+'<input name="'+name+'" type="'+type+'" value="'+esc(value)+'" '+(required?'required':'')+' '+(type==='number'?'min="1" step="1"':'')+'></label>';
-const badge=c=>'<span class="badge '+status(c).toLowerCase().replace(' ','-')+'">'+status(c)+'</span>';
-const current=()=>db.customers.find(c=>c.id===selected);
-function render(){
-if(!ready){root.innerHTML='<p>Loading…</p>';return}
-let all=db.customers, active=all.filter(c=>bal(c)>0),over=active.filter(c=>status(c)==='Overdue'),week=new Date();week.setDate(week.getDate()-7);
-let collected=db.payments.filter(p=>p.date>=days(-7)).reduce((s,p)=>s+p.amount,0);
-let list=all.filter(c=>(filter==='All'||status(c)===filter)&&[c.name,c.phone].join(' ').toLowerCase().includes(q.toLowerCase()));
-root.innerHTML='<header class="top"><div><small>DUKA CREDIT · OPEN ACCESS</small><h1>'+esc(db.shop)+'</h1></div>'+button('Settings','settings','subtle')+'</header><main>'+
-'<div class="stats">'+stat('Total owed',money(active.reduce((s,c)=>s+bal(c),0)),active.length+' active accounts')+stat('Overdue balance',money(over.reduce((s,c)=>s+bal(c),0)),over.length+' overdue customers')+stat('Collected this week',money(collected),'Last 7 days')+'</div>'+
-'<section class="panel"><div class="sectionhead"><h2>Debtor accounts</h2>'+button('+ Add debtor','new','primary')+'</div><input id="search" placeholder="Search name or phone" value="'+esc(q)+'"><div class="filters">'+['All','Overdue','Due Soon','Cleared','Active'].map(f=>button(f,'filter:'+f,filter===f?'primary':'subtle')).join('')+'</div>'+
-(list.length?list.map(c=>'<article class="account"><div class="sectionhead"><strong>'+esc(c.name)+'</strong>'+badge(c)+'</div><small>'+esc(c.phone)+' · Due '+esc(c.due)+'</small><h2>'+money(bal(c))+'</h2><div class="actions">'+button('View statement','view:'+c.id,'subtle')+button('Payment','pay:'+c.id,'primary')+button('Add credit','credit:'+c.id,'subtle')+'</div></article>').join(''):'<p class="empty">No debtor accounts found.</p>')+'</section></main>'+
-(notice?'<div class="toast">'+esc(notice)+'</div>':'')+dialog();
+
+const button = (label, action, cls = '') =>
+  '<button type="button" class="' + cls + '" data-a="' + action + '">' + label + '</button>';
+const stat = (label, value, detail) =>
+  '<article class="stat"><small>' + label + '</small><strong>' + value + '</strong><span>' + detail + '</span></article>';
+const field = (label, name, type = 'text', value = '', required = true) =>
+  '<label>' + label + '<input name="' + name + '" type="' + type + '" value="' + esc(value) + '" ' +
+  (required ? 'required' : '') + (type === 'number' ? ' min="1" step="1"' : '') + '></label>';
+const badge = (customer) =>
+  '<span class="badge ' + status(customer).toLowerCase().replace(' ', '-') + '">' + status(customer) + '</span>';
+
+function dialog() {
+  if (!modal) return '';
+  const customer = current();
+  let title = '';
+  let body = '';
+  if (modal === 'new') {
+    title = 'Add new debtor';
+    body = field('Customer / business name', 'name') +
+      field('Phone number', 'phone', 'tel', '', false) +
+      field('Items taken / note', 'note', 'text', '', false) +
+      field('Credit amount (UGX)', 'amount', 'number') +
+      field('Due date', 'due', 'date', days(7)) +
+      '<div class="actions">' + [3, 7, 14, 30].map(n => button('+' + n + ' days', 'due:' + n, 'subtle')).join('') + '</div>';
+  } else if (modal === 'pay' && customer) {
+    title = 'Record payment';
+    body = '<p>' + esc(customer.name) + ' · Remaining ' + money(bal(customer)) + '</p>' +
+      field('Amount received (UGX)', 'amount', 'number') +
+      button('Pay full balance', 'full', 'subtle') +
+      '<label>Payment method<select name="method"><option>Cash</option><option>MTN MoMo</option><option>Airtel Money</option><option>Bank transfer</option></select></label>' +
+      field('Note / reference', 'note', 'text', '', false);
+  } else if (modal === 'credit' && customer) {
+    title = 'Add more credit';
+    body = '<p>' + esc(customer.name) + '</p>' +
+      field('Additional credit (UGX)', 'amount', 'number') +
+      field('Items taken / note', 'note', 'text', '', false) +
+      field('Update due date', 'due', 'date', customer.due || days(7), false);
+  } else if (modal === 'settings') {
+    title = 'Shop settings';
+    body = field('Shop name', 'shop', 'text', db.shop);
+  } else if (modal === 'view' && customer) {
+    title = 'Customer statement';
+    body = '<h3>' + esc(customer.name) + '</h3><p>' + esc(customer.phone) + ' · Due ' + esc(customer.due || 'Not set') + '</p>' +
+      '<p>Credit: ' + money(customer.credit) + '<br>Paid: ' + money(customer.paid) +
+      '<br><strong>Balance: ' + money(bal(customer)) + '</strong></p><h3>History</h3>' +
+      (customer.history.length ? customer.history.map(item =>
+        '<p class="history-row">' + esc(item.date) + ' · ' + esc(item.type) + ' · ' +
+        money(item.amount) + (item.note ? ' · ' + esc(item.note) : '') + '</p>'
+      ).join('') : '<p>No activity recorded yet.</p>') +
+      '<div class="actions">' +
+      (customer.phone ? '<a href="tel:' + encodeURIComponent(customer.phone) + '">Call debtor</a>' : '') +
+      button('Copy reminder', 'remind', 'subtle') + button('Payment', 'pay:' + customer.id, 'primary') +
+      button('Add credit', 'credit:' + customer.id, 'subtle') + '</div>';
+  } else {
+    return '';
+  }
+  return '<div class="overlay"><section class="dialog"><div class="sectionhead"><h2>' + title +
+    '</h2>' + button('×', 'close', 'subtle') + '</div>' +
+    (modal === 'view' ? body : '<form id="editor">' + body +
+      '<button class="primary" type="submit" ' + (busy ? 'disabled' : '') + '>' + (busy ? 'Saving…' : 'Save') + '</button></form>') +
+    '</section></div>';
 }
-function dialog(){if(!modal)return '';let c=current(),body='',title='';
-if(modal==='new'){title='Add new debtor';body=field('Customer / business name','name')+field('Phone number','phone','tel')+field('Items taken / note','note')+field('Credit amount (UGX)','amount','number')+field('Due date','due','date',days(7))+'<div class="actions">'+[3,7,14,30].map(n=>button('+'+n+' days','due:'+n,'subtle')).join('')+'</div>'}
-if(modal==='pay'&&c){title='Record payment';body='<p>'+esc(c.name)+' · Remaining '+money(bal(c))+'</p>'+field('Amount received (UGX)','amount','number')+button('Pay full balance','full','subtle')+'<label>Payment method<select name="method"><option>Cash</option><option>MTN MoMo</option><option>Airtel Money</option></select></label>'+field('Note / reference','note','text','',false)}
-if(modal==='credit'&&c){title='Add more credit';body='<p>'+esc(c.name)+'</p>'+field('Additional credit (UGX)','amount','number')+field('Items taken / note','note')+field('Update due date','due','date',c.due,false)}
-if(modal==='settings'){title='Shop settings';body=field('Shop name','shop','text',db.shop)+'<p>Records are stored in Supabase for your signed-in account.</p>'}
-if(modal==='view'&&c){title='Statement';body='<h3>'+esc(c.name)+'</h3><p>'+esc(c.phone)+' · Due '+esc(c.due)+'</p><p>Credit: '+money(c.credit)+'<br>Paid: '+money(c.paid)+'<br>Balance: '+money(bal(c))+'</p><h3>History</h3>'+(c.history||[]).map(h=>'<p>'+esc(h.date)+' · '+esc(h.type)+' · '+money(h.amount)+' · '+esc(h.note)+'</p>').join('')+'<div class="actions"><a href="tel:'+encodeURIComponent(c.phone)+'">Call debtor</a>'+button('Copy reminder','remind','subtle')+button('Payment','pay:'+c.id,'primary')+button('Add credit','credit:'+c.id,'subtle')+'</div>'}
-return '<div class="overlay"><section class="dialog"><div class="sectionhead"><h2>'+title+'</h2>'+button('×','close','subtle')+'</div>'+(modal==='view'?body:'<form id="editor">'+body+'<button class="primary" type="submit">Save</button></form>')+'</section></div>'}
-root.addEventListener('click',async e=>{let b=e.target.closest('[data-a]');if(!b)return;let [a,id]=b.dataset.a.split(':');notice='';
-if(a==='filter')filter=id;else if(a==='close')modal='';else if(a==='due'){root.querySelector('[name=due]').value=days(Number(id));return}else if(a==='full'){root.querySelector('[name=amount]').value=bal(current());return}else if(a==='remind'){let c=current();try{await navigator.clipboard.writeText('Hello '+c.name+', your outstanding balance is '+money(bal(c))+'. Thank you.');notice='Reminder copied'}catch{notice='Could not copy reminder'}}else{if(id)selected=id;modal=a}render()});
-root.addEventListener('input',e=>{if(e.target.id==='search'){q=e.target.value;let pos=e.target.selectionStart;render();let s=root.querySelector('#search');s.focus();s.setSelectionRange(pos,pos)}});
-root.addEventListener('submit',async e=>{
- e.preventDefault();if(busy)return;const f=Object.fromEntries(new FormData(e.target));if(e.target.id!=='editor')return;
- const n=Number(f.amount),c=current();if(modal==='pay'&&(n<=0||n>bal(c))){alert('Enter an amount within the outstanding balance');return}
- busy=true;try{const wasNew=modal==='new';await persist(f);modal='';notice='Saved to cloud';if(wasNew){filter='All';q=''}}catch(err){notice='Save failed: '+err.message;alert(notice)}finally{busy=false;render()}
+
+function render() {
+  if (!ready) {
+    root.innerHTML = '<main><p>Loading your debt records…</p></main>';
+    return;
+  }
+  const active = db.customers.filter(c => bal(c) > 0);
+  const overdue = active.filter(c => status(c) === 'Overdue');
+  const weekStart = days(-7);
+  const collected = db.payments.filter(p => p.date >= weekStart).reduce((sum, p) => sum + p.amount, 0);
+  const visible = db.customers.filter(c =>
+    (filter === 'All' || status(c) === filter) &&
+    (c.name + ' ' + c.phone).toLowerCase().includes(q.toLowerCase())
+  );
+  root.innerHTML =
+    '<header class="top"><div><small>DUKA CREDIT · OPEN ACCESS</small><h1>' + esc(db.shop) +
+    '</h1></div>' + button('Settings', 'settings', 'subtle') + '</header><main>' +
+    '<div class="stats">' +
+    stat('Total owed', money(active.reduce((sum, c) => sum + bal(c), 0)), active.length + ' active accounts') +
+    stat('Overdue balance', money(overdue.reduce((sum, c) => sum + bal(c), 0)), overdue.length + ' overdue customers') +
+    stat('Collected this week', money(collected), 'Last 7 days') + '</div>' +
+    '<section class="panel"><div class="sectionhead"><h2>Debtor accounts</h2>' +
+    button('+ Add debtor', 'new', 'primary') + '</div>' +
+    '<input id="search" placeholder="Search name or phone" value="' + esc(q) + '">' +
+    '<div class="filters">' + ['All', 'Overdue', 'Due Soon', 'Cleared', 'Active'].map(f =>
+      button(f, 'filter:' + f, filter === f ? 'primary' : 'subtle')).join('') + '</div>' +
+    (visible.length ? visible.map(c =>
+      '<article class="account"><div class="sectionhead"><strong>' + esc(c.name) + '</strong>' + badge(c) +
+      '</div><small>' + esc(c.phone) + ' · Due ' + esc(c.due || 'Not set') + '</small><h2>' +
+      money(bal(c)) + '</h2><div class="actions">' +
+      button('View statement', 'view:' + c.id, 'subtle') +
+      (bal(c) > 0 ? button('Payment', 'pay:' + c.id, 'primary') : '') +
+      button('Add credit', 'credit:' + c.id, 'subtle') + '</div></article>'
+    ).join('') : '<p class="empty">No debtor accounts found.</p>') +
+    '</section></main>' + (notice ? '<div class="toast">' + esc(notice) + '</div>' : '') + dialog();
+}
+
+root.addEventListener('click', async (event) => {
+  const target = event.target.closest('[data-a]');
+  if (!target) return;
+  const [action, id] = target.dataset.a.split(':');
+  notice = '';
+  if (action === 'filter') {
+    filter = id;
+  } else if (action === 'close') {
+    modal = '';
+  } else if (action === 'due') {
+    const input = root.querySelector('[name="due"]');
+    if (input) input.value = days(Number(id));
+    return;
+  } else if (action === 'full') {
+    const input = root.querySelector('[name="amount"]');
+    if (input) input.value = bal(current());
+    return;
+  } else if (action === 'remind') {
+    const customer = current();
+    try {
+      await navigator.clipboard.writeText('Hello ' + customer.name + ', your outstanding balance is ' +
+        money(bal(customer)) + '. Thank you.');
+      notice = 'Reminder copied';
+    } catch {
+      notice = 'Could not copy reminder';
+    }
+  } else {
+    if (id) selected = id;
+    modal = action;
+  }
+  render();
 });
+
+root.addEventListener('input', (event) => {
+  if (event.target.id !== 'search') return;
+  q = event.target.value;
+  const position = event.target.selectionStart;
+  render();
+  const search = root.querySelector('#search');
+  if (search) {
+    search.focus();
+    search.setSelectionRange(position, position);
+  }
+});
+
+root.addEventListener('submit', async (event) => {
+  if (event.target.id !== 'editor') return;
+  event.preventDefault();
+  if (busy) return;
+  const form = Object.fromEntries(new FormData(event.target));
+  const amount = Number(form.amount || 0);
+  const customer = current();
+  if ((modal === 'new' || modal === 'credit' || modal === 'pay') && (!Number.isFinite(amount) || amount <= 0)) {
+    alert('Enter an amount greater than zero.');
+    return;
+  }
+  if (modal === 'pay' && (!customer || amount > bal(customer))) {
+    alert('Enter an amount within the outstanding balance.');
+    return;
+  }
+  if (modal === 'new' && !form.name?.trim()) {
+    alert('Enter the customer name.');
+    return;
+  }
+  if (modal === 'settings' && !form.shop?.trim()) {
+    alert('Enter the shop name.');
+    return;
+  }
+  busy = true;
+  render();
+  try {
+    const wasNew = modal === 'new';
+    await persist(form);
+    modal = '';
+    notice = 'Saved to cloud';
+    if (wasNew) {
+      filter = 'All';
+      q = '';
+    }
+  } catch (error) {
+    notice = 'Save failed: ' + error.message;
+    alert(notice);
+  } finally {
+    busy = false;
+    render();
+  }
+});
+
+async function init() {
+  try {
+    await load();
+  } catch (error) {
+    notice = 'Could not load cloud records: ' + error.message;
+    db = { shop: 'Debt Tracker', customers: [], payments: [] };
+  }
+  ready = true;
+  render();
+}
+
 init();
