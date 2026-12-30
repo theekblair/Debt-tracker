@@ -1,4 +1,5 @@
 import './style.css';
+import { accountSummary } from './accounting.js';
 const app=document.querySelector('#app');
 const key='ssemakula-credit-ui-v1';
 let data={accounts:[],transactions:[]};try{data=JSON.parse(localStorage.getItem(key))||data}catch{}
@@ -11,7 +12,7 @@ const fmt=s=>s?new Date(s.length===10?s+'T12:00:00':s).toLocaleDateString('en-GB
 const save=()=>{try{localStorage.setItem(key,JSON.stringify(data));return true}catch{alert('Could not save changes on this device. Please check available storage.');return false}};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const tx=a=>data.transactions.filter(t=>t.account===a.id);
-const summary=a=>{let credit=0,paid=0;tx(a).forEach(t=>t.type==='credit'?credit+=Number(t.amount):paid+=Number(t.amount));let balance=credit-paid;let status=balance<=0?'Cleared':a.due&&a.due<dateISO()?'Overdue':a.due&&a.due<=dateISO(3)?'Due Soon':'Active';return {credit,paid,balance,status}};
+const summary=a=>accountSummary(a,data.transactions,dateISO(),dateISO(3));
 const badge=s=>`<span class="status ${s.toLowerCase().replace(' ','-')}">${s}</span>`;
 const btn=(label,action,extra='')=>`<button type="button" class="primary" data-action="${action}" ${extra}>${label}</button>`;
 function render(){
