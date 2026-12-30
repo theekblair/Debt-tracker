@@ -12,7 +12,7 @@ const bal=c=>c.credit-c.paid;
 const status=c=>bal(c)<=0?'Cleared':c.due<date()?'Overdue':c.due<=days(7)?'Due Soon':'Active';
 function days(n){let d=new Date();d.setDate(d.getDate()+n);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')}
 function save(){try{localStorage.setItem(key,JSON.stringify(db));notice='Saved on this device';return true}catch{notice='Unable to save on this device';return false}}
-const button=(t,a,cls='')=>'<button class="'+cls+'" data-a="'+a+'">'+t+'</button>';
+const button=(t,a,cls='')=>'<button type="button" class="'+cls+'" data-a="'+a+'">'+t+'</button>';
 const stat=(t,v,s)=>'<article class="stat"><small>'+t+'</small><strong>'+v+'</strong><span>'+s+'</span></article>';
 const field=(label,name,type='text',value='',required=true)=>'<label>'+label+'<input name="'+name+'" type="'+type+'" value="'+esc(value)+'" '+(required?'required':'')+' '+(type==='number'?'min="1" step="1"':'')+'></label>';
 const badge=c=>'<span class="badge '+status(c).toLowerCase().replace(' ','-')+'">'+status(c)+'</span>';
